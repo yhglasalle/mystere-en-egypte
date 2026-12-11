@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'">
 <title>Arrêter la session — Mystère en Égypte</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23070b10'/%3E%3Cpath d='M32 10 10 50h44z' fill='%23e8b44a'/%3E%3C/svg%3E">
 <style>
@@ -125,10 +128,11 @@
       }, 1200);
     });
     client.on("message", (topic, payload) => {
-      if (topic !== TOPIC) return;
+      if (topic !== TOPIC || payload.length > 4096) return;
       try {
         const data = JSON.parse(payload.toString());
-        state.open = data.open !== false;
+        if (!data || typeof data.open !== "boolean") return;
+        state.open = data.open;
         state.ready = true;
         clearTimeout(fallback);
         render();
@@ -144,13 +148,50 @@
       }
     });
   }
-  function login() {
-    const code = $("#code").value.trim();
-    if (code !== "2026") {
-      $("#loginMsg").textContent = "Code incorrect.";
-      $("#loginMsg").classList.add("show");
+  /* Code professeur : seule son empreinte SHA-256 est dans le fichier. */
+  const CODE_SHA256 = "158a323a7ba44870f23d96f1516dd70aa48e9a72db4ebb026b0a89e212a208ab";
+  const LOCK_KEY = "egypte_prof_lock";
+  const LOCK_DELAYS = [0, 0, 5000, 15000, 30000, 60000, 120000, 300000];
+  function lockRead() {
+    try {
+      const v = JSON.parse(localStorage.getItem(LOCK_KEY) || "null");
+      if (!v || typeof v !== "object") return { n: 0, until: 0, at: 0 };
+      if (Date.now() - (v.at || 0) > 15 * 60000 && !(v.until > Date.now())) return { n: 0, until: 0, at: 0 };
+      return { n: Math.min(50, Math.max(0, Number(v.n) || 0)), until: Number(v.until) || 0, at: Number(v.at) || 0 };
+    } catch { return { n: 0, until: 0, at: 0 }; }
+  }
+  function lockMessage(ms) {
+    const sec = Math.ceil(ms / 1000);
+    return "Trop d'essais. Réessaie dans " + (sec >= 60 ? Math.ceil(sec / 60) + " min" : sec + " s") + ".";
+  }
+  async function login() {
+    const remaining = Math.max(0, lockRead().until - Date.now());
+    const loginMsg = $("#loginMsg");
+    if (remaining > 0) {
+      loginMsg.textContent = lockMessage(remaining);
+      loginMsg.classList.add("show");
       return;
     }
+    const code = $("#code").value.trim();
+    let hash = "";
+    if (window.crypto && crypto.subtle) {
+      try {
+        const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code));
+        hash = Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+      } catch {}
+    }
+    if (hash !== CODE_SHA256) {
+      const v = lockRead();
+      v.n += 1; v.at = Date.now();
+      const delay = LOCK_DELAYS[Math.min(v.n, LOCK_DELAYS.length - 1)];
+      v.until = delay ? Date.now() + delay : 0;
+      try { localStorage.setItem(LOCK_KEY, JSON.stringify(v)); } catch {}
+      loginMsg.textContent = "Code incorrect." + (delay ? " " + lockMessage(delay) : "");
+      loginMsg.classList.add("show");
+      $("#code").value = ""; $("#code").select();
+      return;
+    }
+    try { localStorage.removeItem(LOCK_KEY); } catch {}
     $("#loginView").classList.add("hidden");
     $("#gateView").classList.remove("hidden");
     connect();
